@@ -1,80 +1,150 @@
 <?php
 error_reporting(E_ALL); ini_set('display_errors','1');
 require_once __DIR__ . '/config/config.php';
+require_once __DIR__ . '/config/db.php';
+
 $messages = [];
 $error = '';
 $done = false;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
-        $root = new PDO('mysql:host=' . DB_HOST . ';charset=utf8mb4', DB_USER, DB_PASS, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION
-        ]);
-        $root->exec("CREATE DATABASE IF NOT EXISTS `" . DB_NAME . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        $messages[] = "Database `" . DB_NAME . "` ready.";
-        $root->exec("USE `" . DB_NAME . "`");
-
-        $root->exec("CREATE TABLE IF NOT EXISTS super_admins (
-            id INT AUTO_INCREMENT PRIMARY KEY,
+        $pdo = db();
+        
+        // 1. Super Admins
+        $pdo->exec("CREATE TABLE IF NOT EXISTS super_admins (
+            id SERIAL PRIMARY KEY,
             email VARCHAR(150) NOT NULL UNIQUE,
             password_hash VARCHAR(255) NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB");
-
-        $root->exec("CREATE TABLE IF NOT EXISTS schools (
-            id INT AUTO_INCREMENT PRIMARY KEY,
+        )");
+        
+        // 2. Schools
+        $pdo->exec("CREATE TABLE IF NOT EXISTS schools (
+            id SERIAL PRIMARY KEY,
             school_name VARCHAR(180) NOT NULL,
             slug VARCHAR(180) NOT NULL UNIQUE,
             logo_url VARCHAR(255) DEFAULT NULL,
             admin_email VARCHAR(150) NOT NULL UNIQUE,
             password_hash VARCHAR(255) NOT NULL,
-            status ENUM('active','suspended') NOT NULL DEFAULT 'active',
+            status VARCHAR(20) NOT NULL DEFAULT 'active',
             termly_fee_paid_until DATE DEFAULT NULL,
+            pin_price DECIMAL(10,2) DEFAULT 1000.00,
+            settings_json TEXT DEFAULT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB");
+        )");
 
-        $root->exec("CREATE TABLE IF NOT EXISTS students (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            school_id INT NOT NULL,
+        // 3. Classes
+        $pdo->exec("CREATE TABLE IF NOT EXISTS classes (
+            id SERIAL PRIMARY KEY,
+            school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+            name VARCHAR(50) NOT NULL,
+            UNIQUE (school_id, name)
+        )");
+
+        // 4. Students
+        $pdo->exec("CREATE TABLE IF NOT EXISTS students (
+            id SERIAL PRIMARY KEY,
+            school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
             admission_no VARCHAR(60) NOT NULL,
             surname VARCHAR(80) NOT NULL,
             first_name VARCHAR(80) NOT NULL,
             class_name VARCHAR(50) NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE KEY uq_school_adm (school_id, admission_no),
-            KEY idx_school (school_id),
-            CONSTRAINT fk_students_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE
-        ) ENGINE=InnoDB");
+            UNIQUE (school_id, admission_no)
+        )");
 
-        $root->exec("CREATE TABLE IF NOT EXISTS results (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            student_id INT NOT NULL,
+        // 5. Teachers
+        $pdo->exec("CREATE TABLE IF NOT EXISTS teachers (
+            id SERIAL PRIMARY KEY,
+            school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+            name VARCHAR(100) NOT NULL,
+            email VARCHAR(150) NOT NULL UNIQUE,
+            password_hash VARCHAR(255) NOT NULL,
+            class_assigned VARCHAR(50) NOT NULL,
+            subject_assigned VARCHAR(100) NOT NULL,
+            magic_token VARCHAR(64) DEFAULT NULL,
+            token_expires_at TIMESTAMP DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )");
+
+        // 6. Teacher Scores
+        $pdo->exec("CREATE TABLE IF NOT EXISTS teacher_scores (
+            id SERIAL PRIMARY KEY,
             school_id INT NOT NULL,
+            student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            teacher_id INT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+            subject VARCHAR(100) NOT NULL,
             session VARCHAR(20) NOT NULL,
             term VARCHAR(20) NOT NULL,
-            subjects_json LONGTEXT NOT NULL,
+            ca_json TEXT NOT NULL,
+            exam DECIMAL(6,2) NOT NULL,
+            total DECIMAL(6,2) NOT NULL,
+            remark VARCHAR(255) DEFAULT NULL,
+            UNIQUE (student_id, subject, session, term)
+        )");
+
+        // 7. Results
+        $pdo->exec("CREATE TABLE IF NOT EXISTS results (
+            id SERIAL PRIMARY KEY,
+            student_id INT NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+            school_id INT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+            session VARCHAR(20) NOT NULL,
+            term VARCHAR(20) NOT NULL,
+            subjects_json TEXT NOT NULL,
             total_score DECIMAL(8,2) NOT NULL DEFAULT 0,
             average DECIMAL(6,2) NOT NULL DEFAULT 0,
             position INT DEFAULT NULL,
             teacher_remark TEXT DEFAULT NULL,
+            affective_json TEXT DEFAULT NULL,
+            psychomotor_json TEXT DEFAULT NULL,
             views INT NOT NULL DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            KEY idx_student (student_id),
-            KEY idx_school_session (school_id, session, term),
-            CONSTRAINT fk_results_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
-            CONSTRAINT fk_results_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE
-        ) ENGINE=InnoDB");
-        $messages[] = "All tables created.";
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )");
 
-        $check = $root->prepare("SELECT COUNT(*) FROM super_admins WHERE email=?");
+        // 8. Pins (Universal)
+        $pdo->exec("CREATE TABLE IF NOT EXISTS pins (
+            id SERIAL PRIMARY KEY,
+            pin_code VARCHAR(20) NOT NULL UNIQUE,
+            is_used SMALLINT DEFAULT 0,
+            used_at TIMESTAMP DEFAULT NULL,
+            student_id INT DEFAULT NULL,
+            result_id INT DEFAULT NULL,
+            parent_id INT DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )");
+
+        // 9. Parents
+        $pdo->exec("CREATE TABLE IF NOT EXISTS parents (
+            id SERIAL PRIMARY KEY,
+            email VARCHAR(150) UNIQUE NOT NULL,
+            password_hash VARCHAR(255) NOT NULL,
+            name VARCHAR(100) NOT NULL,
+            phone VARCHAR(20) DEFAULT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )");
+
+        // 10. Parent Students
+        $pdo->exec("CREATE TABLE IF NOT EXISTS parent_students (
+            id SERIAL PRIMARY KEY,
+            parent_id INT REFERENCES parents(id) ON DELETE CASCADE,
+            student_id INT REFERENCES students(id) ON DELETE CASCADE,
+            UNIQUE (parent_id, student_id)
+        )");
+
+        $messages[] = "All database tables created successfully for PostgreSQL.";
+
+        // Seed Super Admin
+        $check = $pdo->prepare("SELECT COUNT(*) FROM super_admins WHERE email=?");
         $check->execute(['admin@resultpadi.com']);
         if ((int)$check->fetchColumn() === 0) {
             $hash = password_hash('password123', PASSWORD_DEFAULT);
-            $root->prepare("INSERT INTO super_admins (email, password_hash) VALUES (?,?)")->execute(['admin@resultpadi.com', $hash]);
+            $pdo->prepare("INSERT INTO super_admins (email, password_hash) VALUES (?,?)")->execute(['admin@resultpadi.com', $hash]);
             $messages[] = "Super Admin seeded: admin@resultpadi.com / password123";
         } else {
             $messages[] = "Super Admin already exists.";
         }
+
         $done = true;
     } catch (PDOException $e) {
         $error = $e->getMessage();
